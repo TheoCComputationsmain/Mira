@@ -315,11 +315,16 @@ def test_billing_webhook_applies_paid_plan(client, make_user):
 def test_checkout_redirects_to_hosted_pages(client, make_user, sign_in, monkeypatch):
     monkeypatch.delenv("MIRA_CASHFREE_APP_ID", raising=False)
     monkeypatch.delenv("MIRA_CASHFREE_SECRET_KEY", raising=False)
+    monkeypatch.delenv("MIRA_CASHFREE_PLUS_MONTHLY_URL", raising=False)
     user = make_user("checkout@example.com")
     sign_in(user)
+    closed = client.get("/checkout/plus", follow_redirects=False)
+    assert closed.status_code == 303
+    assert closed.headers["location"] == "/pricing?billing=1"
+    monkeypatch.setenv("MIRA_CASHFREE_PLUS_MONTHLY_URL", "https://payments.cashfree.com/forms/real-plus")
     paid = client.get("/checkout/plus", follow_redirects=False)
     assert paid.status_code == 303
-    assert paid.headers["location"].startswith("https://payments.cashfree.com/forms/")
+    assert paid.headers["location"] == "https://payments.cashfree.com/forms/real-plus"
     free = client.get("/checkout/free", follow_redirects=False)
     assert free.headers["location"] == "/console"
 

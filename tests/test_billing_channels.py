@@ -68,9 +68,20 @@ def test_cashfree_webhook_signature_round_trip(monkeypatch):
 def test_checkout_url_falls_back_to_hosted_form(monkeypatch):
     monkeypatch.delenv("MIRA_CASHFREE_APP_ID", raising=False)
     monkeypatch.delenv("MIRA_CASHFREE_SECRET_KEY", raising=False)
+    monkeypatch.delenv("MIRA_CASHFREE_PLUS_MONTHLY_URL", raising=False)
     assert cashfree.checkout_url("free", "u", "https://mira.test") == "/"
-    url = cashfree.checkout_url("plus", "u", "https://mira.test")
-    assert url.startswith("https://payments.cashfree.com/forms/")
+    # The built-in form slugs are placeholders, so checkout stays closed until a
+    # real Cashfree form URL or API credentials are configured.
+    assert cashfree.checkout_available("plus") is False
+    try:
+        cashfree.checkout_url("plus", "u", "https://mira.test")
+    except cashfree.CashfreeError:
+        pass
+    else:
+        raise AssertionError("unconfigured checkout must not redirect to a dead form")
+    monkeypatch.setenv("MIRA_CASHFREE_PLUS_MONTHLY_URL", "https://payments.cashfree.com/forms/real-plus")
+    assert cashfree.checkout_available("plus") is True
+    assert cashfree.checkout_url("plus", "u", "https://mira.test").endswith("/real-plus")
     assert cashfree.price_for("pro", "INR") == 999
     assert cashfree.price_for("max", "USD") == 149
 

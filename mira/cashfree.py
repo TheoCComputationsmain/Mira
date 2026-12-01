@@ -87,6 +87,28 @@ def monthly_form_url(plan: str) -> str:
     return validate_link_url(configured or MONTHLY_FORM_URLS[key])
 
 
+def checkout_available(plan: str) -> bool:
+    """True only when a real checkout path exists.
+
+    API credentials create a fresh link. Otherwise the deployment must point at
+    a real Cashfree form URL; the built-in placeholders are not live forms, so
+    Mira refuses to send anyone to a dead checkout page.
+    """
+    key = str(plan or "").strip().lower()
+    if key not in MONTHLY_FORM_ENV_KEYS:
+        return False
+    if api_configured():
+        return True
+    configured = _env(MONTHLY_FORM_ENV_KEYS[key])
+    if not configured:
+        return False
+    try:
+        validate_link_url(configured)
+    except CashfreeError:
+        return False
+    return True
+
+
 def _currency() -> str:
     value = _env(CURRENCY_ENV_KEY, default="INR").upper()
     if value not in {"INR", "USD"}:
@@ -187,6 +209,8 @@ def checkout_url(plan: str, user_id: str, base_url: str, email: str = "") -> str
     selected = plans.tier(plan)
     if selected.id == "free":
         return "/"
+    if not checkout_available(selected.id):
+        raise CashfreeError("Cashfree checkout is not configured for this plan.")
     if api_configured():
         return create_payment_link(selected.id, user_id, base_url=base_url, email=email)
     return monthly_form_url(selected.id)

@@ -753,6 +753,8 @@ async def checkout(plan: str, request: Request) -> Response:
     selected = plans.tier(plan)
     if selected.id == "free":
         return RedirectResponse("/console", status_code=303)
+    if not cashfree.checkout_available(selected.id):
+        return RedirectResponse("/pricing?billing=1", status_code=303)
     try:
         url = cashfree.checkout_url(
             selected.id,
