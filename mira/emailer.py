@@ -56,7 +56,7 @@ def configured() -> bool:
 
 
 def _from_address() -> str:
-    return _env("MIRA_EMAIL_FROM", "EMAIL_FROM", default="Mira <hello@mira.vercel.app>")
+    return _env("MIRA_EMAIL_FROM", "EMAIL_FROM", default="Mira <mira-worker@agentmail.to>")
 
 
 def _post_json(url: str, headers: Mapping[str, str], body: Mapping[str, Any], timeout: float = 8.0) -> dict[str, Any]:

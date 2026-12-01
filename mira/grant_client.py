@@ -52,7 +52,7 @@ def _headers() -> dict[str, str]:
     headers = {
         "content-type": "application/json",
         "accept": "application/json",
-        "user-agent": "Mira/1.0 (+https://mira.vercel.app)",
+        "user-agent": "Mira/1.0 (+https://mira-worker.vercel.app)",
     }
     token = os.environ.get("MIRA_GRANT_TOKEN", "").strip()
     if token:

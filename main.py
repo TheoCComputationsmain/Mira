@@ -951,13 +951,13 @@ async def robots_txt() -> str:
         "User-agent: *\nAllow: /\nDisallow: /console\nDisallow: /referrals\n"
         "Disallow: /api/\nDisallow: /webhooks/\nDisallow: /checkout/\n"
         "Disallow: /v1/\nDisallow: /auth/\nDisallow: /r/\n\n"
-        f"Sitemap: {PUBLIC_BASE_URL or 'https://mira.vercel.app'}/sitemap.xml\n"
+        f"Sitemap: {PUBLIC_BASE_URL or 'https://mira-worker.vercel.app'}/sitemap.xml\n"
     )
 
 
 @app.get("/sitemap.xml", response_class=PlainTextResponse)
 async def sitemap_xml() -> str:
-    base = PUBLIC_BASE_URL or "https://mira.vercel.app"
+    base = PUBLIC_BASE_URL or "https://mira-worker.vercel.app"
     pages = (("/", "1.0"), ("/pricing", "0.9"), ("/signin", "0.6"))
     urls = "".join(
         f"<url><loc>{html.escape(base)}{path}</loc><priority>{priority}</priority></url>"

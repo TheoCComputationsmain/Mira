@@ -25,7 +25,7 @@ def _private_key() -> str:
 
 
 def _subject() -> str:
-    return os.environ.get("MIRA_VAPID_SUBJECT", "mailto:hello@mira.vercel.app").strip()
+    return os.environ.get("MIRA_VAPID_SUBJECT", "mailto:hello@mira-worker.vercel.app").strip()
 
 
 def register_subscription(user_id: str, subscription: Mapping[str, Any], now=None) -> dict[str, Any]:
