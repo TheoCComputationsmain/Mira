@@ -1,0 +1,236 @@
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+
+import pytest
+
+from mira import accounts, billing, cashfree, channels, clock, db, plans, security
+
+
+def _payment_payload(email="buyer@example.com", plan="plus", amount=299, currency="INR", event_id="evt_1"):
+    return {
+        "id": event_id,
+        "type": "PAYMENT_SUCCESS_WEBHOOK",
+        "data": {
+            "order": {
+                "order_id": "order_1",
+                "order_amount": amount,
+                "order_currency": currency,
+                "order_tags": {"plan": plan},
+            },
+            "payment": {
+                "cf_payment_id": "pay_1",
+                "payment_status": "SUCCESS",
+                "payment_amount": amount,
+                "payment_currency": currency,
+            },
+            "customer_details": {"customer_email": email},
+        },
+    }
+
+
+def test_cashfree_parse_webhook_and_plan_from_amount():
+    parsed = cashfree.parse_webhook(_payment_payload())
+    assert parsed["success"] is True
+    assert parsed["plan"] == "plus"
+    assert parsed["email"] == "buyer@example.com"
+    assert parsed["email_hash"] == security.hash_email("buyer@example.com")
+    assert parsed["amount"] == 299.0
+    assert parsed["payment_ref"] == "pay_1"
+
+    inferred = cashfree.parse_webhook(
+        {
+            "type": "PAYMENT_SUCCESS_WEBHOOK",
+            "data": {
+                "order": {"order_id": "o2", "order_amount": 3499, "order_currency": "INR"},
+                "payment": {"cf_payment_id": "p2", "payment_status": "SUCCESS", "payment_amount": 3499, "payment_currency": "INR"},
+            },
+        }
+    )
+    assert inferred["plan"] == "max"
+
+
+def test_cashfree_webhook_signature_round_trip(monkeypatch):
+    monkeypatch.setenv("MIRA_CASHFREE_WEBHOOK_SECRET", "webhook-secret")
+    raw = b'{"hello":"world"}'
+    timestamp = "1710000000"
+    digest = base64.b64encode(
+        hmac.new(b"webhook-secret", timestamp.encode() + raw, hashlib.sha256).digest()
+    ).decode()
+    assert cashfree.signature_ok(raw, timestamp, digest) is True
+    assert cashfree.signature_ok(raw, timestamp, "wrong") is False
+    assert cashfree.signature_ok(raw, "1", digest) is False
+
+
+def test_checkout_url_falls_back_to_hosted_form(monkeypatch):
+    monkeypatch.delenv("MIRA_CASHFREE_APP_ID", raising=False)
+    monkeypatch.delenv("MIRA_CASHFREE_SECRET_KEY", raising=False)
+    assert cashfree.checkout_url("free", "u", "https://mira.test") == "/"
+    url = cashfree.checkout_url("plus", "u", "https://mira.test")
+    assert url.startswith("https://payments.cashfree.com/forms/")
+    assert cashfree.price_for("pro", "INR") == 999
+    assert cashfree.price_for("max", "USD") == 149
+
+
+def test_billing_event_applies_plan_once(make_user):
+    user = make_user("buyer@example.com")
+    parsed = cashfree.parse_webhook(_payment_payload())
+    first = billing.record_event(parsed)
+    assert first["recorded"] is True
+    assert len(first["applied"]) == 1
+    assert first["applied"][0]["plan"] == "plus"
+    refreshed = accounts.get_user(user["id"])
+    assert refreshed["tier"] == "plus"
+    expiry = clock.parse(refreshed["tier_expires_at"])
+    assert expiry and expiry > clock.as_utc()
+
+    duplicate = billing.record_event(parsed)
+    assert duplicate["recorded"] is False
+    assert duplicate["reason"] == "duplicate"
+    still = accounts.get_user(user["id"])
+    assert still["tier_expires_at"] == refreshed["tier_expires_at"]
+
+
+def test_billing_claims_payment_recorded_before_signup():
+    parsed = cashfree.parse_webhook(_payment_payload(email="later@example.com", event_id="evt_later"))
+    recorded = billing.record_event(parsed)
+    assert recorded["recorded"] is True
+    assert recorded["applied"] == []
+
+    user = accounts.create_or_get_user("later@example.com")
+    applied = billing.claim_for_user(accounts.get_user(user["id"]))
+    assert len(applied) == 1
+    assert accounts.get_user(user["id"])["tier"] == "plus"
+    # A second claim does not extend the same payment again.
+    assert billing.claim_for_user(accounts.get_user(user["id"])) == []
+
+
+def test_billing_rejects_unknown_plan_and_missing_event_id():
+    assert billing.record_event({"event_key": "", "success": True, "plan": "plus"})["recorded"] is False
+    result = billing.record_event({"event_key": "e1", "success": True, "plan": "platinum"})
+    assert result["recorded"] is True
+    assert result["success"] is False
+    assert result["applied"] == []
+
+
+def test_telegram_parser_and_idempotent_inbound():
+    payload = {
+        "update_id": 12345,
+        "message": {
+            "chat": {"id": 999, "type": "private"},
+            "from": {"id": 999, "first_name": "Ada"},
+            "text": "/brief",
+        },
+    }
+    parsed = channels.parse_telegram(payload)
+    assert parsed is not None
+    assert parsed["channel"] == "telegram"
+    assert parsed["external_id"] == "999"
+    assert parsed["event_key"] == "12345"
+    assert parsed["display_name"] == "Ada"
+
+    first = channels.handle_inbound(parsed)
+    assert first["duplicate"] is False
+    assert "While you slept" in first["reply"]
+    second = channels.handle_inbound(parsed)
+    assert second["duplicate"] is True
+
+
+def test_whatsapp_parser():
+    payload = {
+        "entry": [
+            {
+                "changes": [
+                    {
+                        "value": {
+                            "messaging_product": "whatsapp",
+                            "contacts": [{"profile": {"name": "Grace"}}],
+                            "messages": [
+                                {"from": "15551234567", "id": "wamid.1", "text": {"body": "hello"}}
+                            ],
+                        }
+                    }
+                ]
+            }
+        ]
+    }
+    parsed = channels.parse_whatsapp(payload)
+    assert parsed is not None
+    assert parsed["channel"] == "whatsapp"
+    assert parsed["external_id"] == "15551234567"
+    assert parsed["event_key"] == "wamid.1"
+    assert parsed["display_name"] == "Grace"
+    assert channels.parse_whatsapp({}) is None
+
+
+def test_email_parser():
+    parsed = channels.parse_email(
+        {
+            "from": "Person <Person@Example.com>",
+            "subject": "Hello",
+            "text": "Body",
+            "message_id": "mail-1",
+        }
+    )
+    assert parsed is not None
+    assert parsed["email"] == "person@example.com"
+    assert parsed["event_key"] == "mail-1"
+    assert "Hello" in parsed["text"]
+    assert channels.parse_email({"from": "not-an-email"}) is None
+
+
+def test_channel_signatures(monkeypatch):
+    monkeypatch.setenv("MIRA_TELEGRAM_WEBHOOK_SECRET", "tg-secret")
+    assert channels.telegram_authorized({"x-telegram-bot-api-secret-token": "tg-secret"}) is True
+    assert channels.telegram_authorized({"x-telegram-bot-api-secret-token": "wrong"}) is False
+
+    monkeypatch.setenv("MIRA_WHATSAPP_APP_SECRET", "wa-secret")
+    raw = b'{"entry":[]}'
+    digest = hmac.new(b"wa-secret", raw, hashlib.sha256).hexdigest()
+    assert channels.whatsapp_signature_ok(raw, "sha256=" + digest) is True
+    assert channels.whatsapp_signature_ok(raw, "sha256=bad") is False
+
+    monkeypatch.setenv("MIRA_EMAIL_WEBHOOK_SECRET", "email-secret")
+    encoded = base64.b64encode(
+        hmac.new(b"email-secret", raw, hashlib.sha256).digest()
+    ).decode()
+    assert channels.email_authorized({"x-mira-signature": encoded}, raw) is True
+    assert channels.email_authorized({"x-mira-signature": "sha256=" + encoded}, raw) is True
+    assert channels.email_authorized({"x-mira-signature": "bad"}, raw) is False
+
+
+def test_telegram_send_reply_uses_injected_transport(monkeypatch):
+    monkeypatch.setenv("MIRA_TELEGRAM_BOT_TOKEN", "token")
+    calls = []
+
+    def transport(method, url, headers, body, timeout):
+        calls.append((method, url, json.loads(body.decode("utf-8"))))
+        return 200, b"{}"
+
+    channels.set_transport(transport)
+    result = channels.send_reply("telegram", "42", "hello there")
+    assert result["delivered"] is True
+    assert calls[0][0] == "POST"
+    assert calls[0][1].endswith("/sendMessage")
+    assert calls[0][2]["chat_id"] == "42"
+    assert calls[0][2]["text"] == "hello there"
+
+
+def test_unconfigured_channel_reports_cleanly(monkeypatch):
+    monkeypatch.delenv("MIRA_TELEGRAM_BOT_TOKEN", raising=False)
+    result = channels.send_reply("telegram", "42", "hello")
+    assert result["delivered"] is False
+    assert result["reason"] == "not_configured"
+
+
+def test_pricing_page_contract():
+    tiers = {item["tier"]: item for item in plans.all_plans()}
+    assert tiers["free"]["daily_execution_seconds"] == 7200
+    assert tiers["plus"]["max_active_tasks"] == 15
+    assert tiers["pro"]["concurrent_workers"] == 3
+    assert tiers["max"]["api_access"] is True
+    assert tiers["max"]["grant_escrow"] is True
+    assert plans.schedule_note("pro") == "Every 15 minutes, 24/7"

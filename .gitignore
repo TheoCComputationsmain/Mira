@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+.env
+.env.local
+.env.*.local
+*.db
+*.sqlite3
+.vercel
+node_modules/
+.DS_Store
+
+.vercel
+.env*
