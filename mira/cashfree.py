@@ -79,12 +79,23 @@ def validate_link_url(url: str) -> str:
     return candidate
 
 
+def _configured_form_url(plan: str) -> str | None:
+    """Return a real hosted-form URL from env, or None when not configured."""
+    key = str(plan or "").strip().lower()
+    if key not in MONTHLY_FORM_ENV_KEYS:
+        return None
+    configured = _env(MONTHLY_FORM_ENV_KEYS[key])
+    if not configured:
+        return None
+    return validate_link_url(configured)
+
+
 def monthly_form_url(plan: str) -> str:
     key = str(plan or "").strip().lower()
     if key not in MONTHLY_FORM_URLS:
         raise CashfreeError("This plan does not use a Cashfree form.")
-    configured = _env(MONTHLY_FORM_ENV_KEYS[key])
-    return validate_link_url(configured or MONTHLY_FORM_URLS[key])
+    configured = _configured_form_url(key)
+    return configured or validate_link_url(MONTHLY_FORM_URLS[key])
 
 
 def checkout_available(plan: str) -> bool:
@@ -99,14 +110,10 @@ def checkout_available(plan: str) -> bool:
         return False
     if api_configured():
         return True
-    configured = _env(MONTHLY_FORM_ENV_KEYS[key])
-    if not configured:
-        return False
     try:
-        validate_link_url(configured)
+        return _configured_form_url(key) is not None
     except CashfreeError:
         return False
-    return True
 
 
 def _currency() -> str:
@@ -212,7 +219,16 @@ def checkout_url(plan: str, user_id: str, base_url: str, email: str = "") -> str
     if not checkout_available(selected.id):
         raise CashfreeError("Cashfree checkout is not configured for this plan.")
     if api_configured():
-        return create_payment_link(selected.id, user_id, base_url=base_url, email=email)
+        try:
+            return create_payment_link(selected.id, user_id, base_url=base_url, email=email)
+        except CashfreeError:
+            # The API may be enabled for the account but not yet approved for
+            # payment-link creation. A configured hosted form keeps checkout
+            # working without a code change once Cashfree enables the API.
+            fallback = _configured_form_url(selected.id)
+            if fallback:
+                return fallback
+            raise
     return monthly_form_url(selected.id)
 
 
@@ -254,21 +270,47 @@ def plan_from_amount(amount: Any, currency: str) -> str:
 
 
 def parse_webhook(payload: Mapping[str, Any]) -> dict[str, Any]:
+    data = payload.get("data") if isinstance(payload.get("data"), Mapping) else {}
     event_type = str(payload.get("type") or payload.get("event_type") or "")
-    order = _dig(payload, "data", "order") or {}
-    payment = _dig(payload, "data", "payment") or {}
-    customer = _dig(payload, "data", "customer_details") or payment.get("customer_details") or order.get("customer_details") or {}
+    order = data.get("order") if isinstance(data.get("order"), Mapping) else {}
+    payment = data.get("payment") if isinstance(data.get("payment"), Mapping) else {}
+    form = data.get("form") if isinstance(data.get("form"), Mapping) else {}
+    customer = (
+        data.get("customer_details")
+        or payment.get("customer_details")
+        or order.get("customer_details")
+        or {}
+    )
+    if not isinstance(customer, Mapping):
+        customer = {}
     tags = order.get("order_tags") if isinstance(order.get("order_tags"), Mapping) else {}
     notes = payment.get("payment_notes") if isinstance(payment.get("payment_notes"), Mapping) else {}
     email = str(customer.get("customer_email") or customer.get("email") or "").strip()
     plan = str(tags.get("plan") or notes.get("plan") or "").strip().lower()
-    currency = str(payment.get("payment_currency") or order.get("order_currency") or _currency()).upper()
+    currency = str(
+        payment.get("payment_currency")
+        or order.get("order_currency")
+        or form.get("form_currency")
+        or _currency()
+    ).upper()
     amount = payment.get("payment_amount") or order.get("order_amount")
     if not plan:
         plan = plan_from_amount(amount, currency)
     status = str(payment.get("payment_status") or payload.get("status") or "").upper()
-    success = "SUCCESS" in event_type.upper() or status in {"SUCCESS", "PAID", "COMPLETED"}
-    payment_ref = str(payment.get("cf_payment_id") or order.get("order_id") or "")
+    order_status = str(order.get("order_status") or "").upper()
+    event_upper = event_type.upper()
+    success = (
+        "SUCCESS" in event_upper
+        or "PAID" in event_upper
+        or status in {"SUCCESS", "PAID", "COMPLETED"}
+        or order_status in {"SUCCESS", "PAID", "COMPLETED"}
+    )
+    payment_ref = str(
+        payment.get("cf_payment_id")
+        or order.get("transaction_id")
+        or order.get("order_id")
+        or ""
+    )
     event_key = str(
         payload.get("id")
         or payment_ref

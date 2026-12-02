@@ -32,6 +32,53 @@ def _payment_payload(email="buyer@example.com", plan="plus", amount=299, currenc
     }
 
 
+def _payment_form_payload(email="form-buyer@example.com", amount=299, currency="INR"):
+    return {
+        "type": "PAYMENT_FORM_ORDER_WEBHOOK",
+        "event_time": "2026-12-02T09:20:55+05:30",
+        "data": {
+            "form": {
+                "form_id": "mira-plus-monthly",
+                "cf_form_id": 2011640,
+                "form_url": "https://payments.cashfree.com/forms/mira-plus-monthly",
+                "form_currency": currency,
+            },
+            "order": {
+                "order_id": "order_form_1",
+                "order_amount": amount,
+                "order_status": "PAID",
+                "transaction_id": 1021206,
+                "customer_details": {
+                    "customer_email": email,
+                    "customer_phone": "9999999999",
+                    "customer_name": "Form Buyer",
+                },
+                "amount_details": [
+                    {"title": "Mira Plus Monthly", "value": amount, "quantity": 1}
+                ],
+            },
+        },
+    }
+
+
+def test_cashfree_parse_payment_form_webhook_and_apply(make_user):
+    parsed = cashfree.parse_webhook(_payment_form_payload())
+    assert parsed["success"] is True
+    assert parsed["plan"] == "plus"
+    assert parsed["email"] == "form-buyer@example.com"
+    assert parsed["email_hash"] == security.hash_email("form-buyer@example.com")
+    assert parsed["amount"] == 299.0
+    assert parsed["currency"] == "INR"
+    assert parsed["payment_ref"] == "1021206"
+
+    user = make_user("form-buyer@example.com")
+    first = billing.record_event(parsed)
+    assert first["recorded"] is True
+    assert len(first["applied"]) == 1
+    assert first["applied"][0]["plan"] == "plus"
+    assert accounts.get_user(user["id"])["tier"] == "plus"
+
+
 def test_cashfree_parse_webhook_and_plan_from_amount():
     parsed = cashfree.parse_webhook(_payment_payload())
     assert parsed["success"] is True
@@ -84,6 +131,39 @@ def test_checkout_url_falls_back_to_hosted_form(monkeypatch):
     assert cashfree.checkout_url("plus", "u", "https://mira.test").endswith("/real-plus")
     assert cashfree.price_for("pro", "INR") == 999
     assert cashfree.price_for("max", "USD") == 149
+
+
+def test_checkout_uses_hosted_form_when_api_link_creation_fails(monkeypatch):
+    monkeypatch.setenv("MIRA_CASHFREE_APP_ID", "app-id")
+    monkeypatch.setenv("MIRA_CASHFREE_SECRET_KEY", "secret-key")
+    monkeypatch.setenv(
+        "MIRA_CASHFREE_PLUS_MONTHLY_URL",
+        "https://payments.cashfree.com/forms/mira-plus-monthly",
+    )
+
+    def fail(*args, **kwargs):
+        raise cashfree.CashfreeError("link_creation_api is not enabled or approved")
+
+    monkeypatch.setattr(cashfree, "create_payment_link", fail)
+    assert cashfree.checkout_available("plus") is True
+    assert (
+        cashfree.checkout_url("plus", "u", "https://mira.test")
+        == "https://payments.cashfree.com/forms/mira-plus-monthly"
+    )
+
+
+def test_hosted_form_env_keys_map_to_all_paid_plans(monkeypatch):
+    monkeypatch.delenv("MIRA_CASHFREE_APP_ID", raising=False)
+    monkeypatch.delenv("MIRA_CASHFREE_SECRET_KEY", raising=False)
+    urls = {
+        "plus": "https://payments.cashfree.com/forms/mira-plus-monthly",
+        "pro": "https://payments.cashfree.com/forms/mira-pro-monthly",
+        "max": "https://payments.cashfree.com/forms/mira-max-monthly",
+    }
+    for plan, url in urls.items():
+        monkeypatch.setenv(cashfree.MONTHLY_FORM_ENV_KEYS[plan], url)
+        assert cashfree.checkout_available(plan) is True
+        assert cashfree.checkout_url(plan, "u", "https://mira.test") == url
 
 
 def test_billing_event_applies_plan_once(make_user):
