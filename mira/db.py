@@ -274,11 +274,21 @@ def ensure_schema(force: bool = False) -> None:
             for statement in _split_statements(sql):
                 conn.execute(statement)
             ensure_column(conn, "mira_billing_events", "applied_at", "TEXT")
+            ensure_column(conn, "mira_billing_events", "payment_ref", "TEXT")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_mira_billing_payment_ref "
+                "ON mira_billing_events(payment_ref)"
+            )
     else:
         SQLITE_PATH.parent.mkdir(parents=True, exist_ok=True)
         with _DB_LOCK, closing(connection()) as conn:
             conn.executescript(sql)
             ensure_column(conn, "mira_billing_events", "applied_at", "TEXT")
+            ensure_column(conn, "mira_billing_events", "payment_ref", "TEXT")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_mira_billing_payment_ref "
+                "ON mira_billing_events(payment_ref)"
+            )
             conn.commit()
     _SCHEMA_READY = True
 

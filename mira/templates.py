@@ -9,7 +9,7 @@ import html
 import json
 from typing import Any, Iterable
 
-from . import clock, plans
+from . import billing, clock, plans
 
 CSS = """
 :root{color-scheme:light;--paper:#FBF8F2;--card:#FFFDF8;--ink:#241C18;--muted:#7A6A5F;--line:#E4DACB;--sage:#6E7F5C;--sage-deep:#40503A;--clay:#A0522D;--clay-soft:#F3E6DA;--wash:#F1ECE1}
@@ -508,7 +508,13 @@ Domain renewal | 2026-12-09"></textarea></label>"""),
     return layout("Worker Console · Mira", body, user=user, active="console")
 
 
-def pricing_screen(user: dict[str, Any] | None, *, current_tier: str = "free", query: str = "") -> str:
+def pricing_screen(
+    user: dict[str, Any] | None,
+    *,
+    current_tier: str = "free",
+    query: str = "",
+    history: Iterable[dict[str, Any]] = (),
+) -> str:
     cards = []
     for item in plans.all_plans():
         selected = plans.tier(item["tier"])
@@ -529,6 +535,39 @@ def pricing_screen(user: dict[str, Any] | None, *, current_tier: str = "free", q
   {('<p class="notice">Current plan</p>' if is_current else '')}
 </article>"""
         )
+
+    billing_panel = ""
+    events = list(history)
+    if user:
+        identity = esc(user.get("email") or "your Mira account email", 80)
+        if events:
+            history_html = "".join(
+                f'<div class="item"><div><div class="title">{esc(plans.tier(event.get("plan")).name, 20)} '
+                f'· ₹{float(event.get("amount") or 0):,.0f} {esc(event.get("currency") or "INR", 8)}</div>'
+                f'<div class="sub">{esc(event.get("provider") or "cashfree", 20).title()} '
+                f'· ref {esc(billing.mask_reference(str(event.get("payment_ref") or "")), 40)} '
+                f'· {esc(event.get("created_at") or "", 40)}</div></div>'
+                f'<span class="pill {"done" if event.get("applied_at") else "hold"}">'
+                f'{"Activated" if event.get("applied_at") else "Recorded"}</span></div>'
+                for event in events
+            )
+        else:
+            history_html = (
+                '<p class="small muted" style="margin-top:12px">No payments recorded yet. '
+                "Free remains free; paid months appear here after Cashfree confirms them.</p>"
+            )
+        billing_panel = f"""
+<section class="card" id="billing" style="margin-top:18px">
+  <div class="between"><h2>Billing history</h2><span class="tiny muted">Exactly-once activation</span></div>
+  <p class="small muted" style="margin-top:8px">Use <strong>{identity}</strong> on the Cashfree form and Mira activates the plan automatically. If the email was mistyped, paste the Cashfree Payment ID or Order ID below and Mira will claim it for this account.</p>
+  <form method="post" action="/v1/billing/claim" class="row" style="margin-top:12px;align-items:flex-end">
+    <label style="flex:1">Payment ID or Order ID<input name="reference" placeholder="e.g. 1021206" autocomplete="off" maxlength="120"></label>
+    <button class="btn" type="submit">Find payment</button>
+  </form>
+  <p class="tiny muted" style="margin-top:8px">Leave the field empty to retry an email match. A reference is only applied to your own account.</p>
+  <div style="margin-top:14px">{history_html}</div>
+</section>"""
+
     body = f"""
 <section class="hero">
   <span class="eyebrow">Plans</span>
@@ -542,8 +581,9 @@ def pricing_screen(user: dict[str, Any] | None, *, current_tier: str = "free", q
 </section>
 <section class="card" style="margin-top:18px">
   <h2>Billing, quietly</h2>
-  <p class="small muted" style="margin-top:8px">Paid plans use Cashfree-hosted checkout. Mira never sees or stores card data. Prices are monthly; cancel anytime. Referral rewards add 30 days at 20, 50, and 100 verified friends.</p>
+  <p class="small muted" style="margin-top:8px">Paid plans use Cashfree-hosted checkout. Mira never sees or stores card data. Use your Mira account email at checkout for instant activation. Prices are monthly; cancel anytime. Referral rewards add 30 days at 20, 50, and 100 verified friends.</p>
 </section>
+{billing_panel}
 """
     return layout("Plans & Referrals · Mira", body, user=user, active="pricing")
 

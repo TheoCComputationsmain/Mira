@@ -225,6 +225,7 @@ CREATE TABLE IF NOT EXISTS mira_billing_events (
     currency TEXT,
     status TEXT,
     payload_hash TEXT,
+    payment_ref TEXT,
     created_at TEXT NOT NULL,
     applied_at TEXT
 );

@@ -329,6 +329,53 @@ def test_checkout_redirects_to_hosted_pages(client, make_user, sign_in, monkeypa
     assert free.headers["location"] == "/console"
 
 
+def test_operator_billing_endpoint_history_and_claim(client, make_user, sign_in, monkeypatch):
+    user = make_user("operator-api@example.com")
+    sign_in(user)
+    monkeypatch.setattr(app_main, "OPERATOR_SECRET", "ops-secret")
+    payload = {
+        "email": "operator-api@example.com",
+        "plan": "plus",
+        "reference": "cf_payment_9001",
+        "amount": 299,
+        "currency": "INR",
+    }
+    refused = client.post("/v1/billing/operator/record", json=payload)
+    assert refused.status_code == 401
+
+    recorded = client.post(
+        "/v1/billing/operator/record",
+        json=payload,
+        headers={"x-mira-operator-secret": "ops-secret"},
+    )
+    assert recorded.status_code == 200
+    assert recorded.json()["recorded"] is True
+    assert recorded.json()["applied"] == 1
+    assert accounts.get_user(user["id"])["tier"] == "plus"
+
+    duplicate = client.post(
+        "/v1/billing/operator/record",
+        json=payload,
+        headers={"x-mira-operator-secret": "ops-secret"},
+    )
+    assert duplicate.status_code == 200
+    assert duplicate.json()["recorded"] is False
+    assert duplicate.json()["duplicate"] is True
+
+    history = client.get("/v1/billing/history")
+    assert history.status_code == 200
+    assert history.json()["tier"] == "plus"
+    assert history.json()["history"][0]["provider"] == "operator"
+    assert history.json()["history"][0]["applied"] is True
+    assert history.json()["history"][0]["reference"] != "cf_payment_9001"
+    assert "•" in history.json()["history"][0]["reference"]
+
+    page = client.get("/pricing")
+    assert "Billing history" in page.text
+    assert "Activated" in page.text
+    assert "Payment ID or Order ID" in page.text
+
+
 def test_referral_redirect_sets_cookie(client):
     response = client.get("/r/ABCD1234", follow_redirects=False)
     assert response.status_code == 303

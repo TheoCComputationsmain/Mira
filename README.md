@@ -56,8 +56,28 @@ Production env lives in Vercel and in the gitignored `.env.local`:
 - `MIRA_PUBLIC_BASE_URL`, `MIRA_GRANT_BASE_URL`.
 - `MIRA_EMAIL_PROVIDER=agentmail`, `AGENTMAIL_API_KEY`, `MIRA_AGENTMAIL_INBOX`, `MIRA_EMAIL_FROM`.
 - Optional: Telegram/WhatsApp webhook secrets, VAPID push keys, Cashfree credentials or hosted form URLs.
+- Optional: `MIRA_OPERATOR_SECRET` for the operator billing recording path.
 
 If a channel secret is absent in production, that webhook fails closed. If Cashfree is not configured, `/checkout/{plan}` returns to pricing with a “billing is not available” notice instead of sending anyone to a dead payment page.
+
+### Billing pattern
+
+Mira shares Grant’s hosted-checkout model and AgentGrid’s operator-recording model:
+
+1. `/checkout/{plan}` redirects to a fresh Cashfree Payment Link when the API is approved, or to the fixed monthly Payment Form configured in `MIRA_CASHFREE_*_MONTHLY_URL`.
+2. `/v1/billing/webhook` verifies the Cashfree signature, stores the event exactly once, and activates the matching account by email.
+3. A payment made before signup is claimed automatically on sign-in, or manually from `/pricing` with the Cashfree Payment ID / Order ID.
+4. `/pricing` shows the signed-in account’s billing history with masked references.
+5. An operator can record an external payment idempotently:
+
+```powershell
+curl -X POST https://mira-worker.vercel.app/v1/billing/operator/record `
+  -H "x-mira-operator-secret: $env:MIRA_OPERATOR_SECRET" `
+  -H "content-type: application/json" `
+  -d '{"email":"buyer@example.com","plan":"plus","reference":"1021206","amount":299,"currency":"INR"}'
+```
+
+Repeating the same reference is a no-op. `GET /v1/billing/history` returns the same masked history as JSON.
 
 ## Scheduling
 

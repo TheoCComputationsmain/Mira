@@ -56,6 +56,7 @@ MAX_REQUEST_BYTES = 64 * 1024
 VERSION = "1.0.0"
 RATE_LIMIT_PER_MIN = max(1, min(600, int(os.environ.get("MIRA_RATE_LIMIT_PER_MIN", "60"))))
 SIGNIN_PASSCODE = os.environ.get("MIRA_SIGNIN_PASSCODE", "").strip()
+OPERATOR_SECRET = os.environ.get("MIRA_OPERATOR_SECRET", "").strip()
 TICK_LIMIT = max(1, min(200, int(os.environ.get("MIRA_TICK_LIMIT", "25"))))
 TICK_BUDGET_SECONDS = max(2.0, min(120.0, float(os.environ.get("MIRA_TICK_BUDGET_SECONDS", "45"))))
 EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,190}\.[A-Za-z]{2,24}$")
@@ -319,10 +320,17 @@ async def console(request: Request) -> Response:
 async def pricing(request: Request) -> HTMLResponse:
     user = current_user(request)
     tier_name = "free"
+    history: list[dict[str, Any]] = []
     if user:
         tier_name = plans.effective_tier(str(user.get("tier") or "free"), user.get("tier_expires_at"))
+        history = billing.recent_events(str(user["id"]), 10)
     return HTMLResponse(
-        templates.pricing_screen(user, current_tier=tier_name, query=request.url.query),
+        templates.pricing_screen(
+            user,
+            current_tier=tier_name,
+            query=request.url.query,
+            history=history,
+        ),
         headers={"cache-control": "no-store"},
     )
 
@@ -798,8 +806,72 @@ async def billing_webhook(request: Request) -> JSONResponse:
 async def billing_claim(request: Request, reference: str = Form(default="")) -> Response:
     user = require_user(request)
     applied = billing.claim_reference(user, reference)
-    target = "/pricing?claimed=1" if applied else "/pricing?payment=1"
+    target = "/pricing?claimed=1" if applied else "/pricing?claimed_missing=1"
     return RedirectResponse(target, status_code=303)
+
+
+@app.get("/v1/billing/history")
+async def billing_history(request: Request) -> JSONResponse:
+    user = require_user(request)
+    events = billing.recent_events(str(user["id"]), 20)
+    return JSONResponse(
+        {
+            "ok": True,
+            "tier": plans.effective_tier(str(user.get("tier") or "free"), user.get("tier_expires_at")),
+            "history": [
+                {
+                    "plan": str(event.get("plan") or ""),
+                    "provider": str(event.get("provider") or ""),
+                    "amount": float(event.get("amount") or 0.0),
+                    "currency": str(event.get("currency") or "INR"),
+                    "status": str(event.get("status") or ""),
+                    "applied": bool(event.get("applied_at")),
+                    "reference": billing.mask_reference(str(event.get("payment_ref") or "")),
+                    "created_at": str(event.get("created_at") or ""),
+                }
+                for event in events
+            ],
+        },
+        headers={"cache-control": "no-store"},
+    )
+
+
+@app.post("/v1/billing/operator/record")
+async def billing_operator_record(request: Request) -> JSONResponse:
+    """Record an externally collected Cashfree payment (AgentGrid-style admin path)."""
+    if not OPERATOR_SECRET:
+        if IS_PRODUCTION:
+            raise HTTPException(status_code=503, detail="Operator billing is not configured.")
+        raise HTTPException(status_code=403, detail="Operator billing is not configured.")
+    if not security.constant_time_eq(
+        request.headers.get("x-mira-operator-secret", ""), OPERATOR_SECRET
+    ):
+        raise HTTPException(status_code=401, detail="Invalid operator secret.")
+    if not rate_allowed("operator-billing:" + client_key(request), limit=30):
+        raise HTTPException(status_code=429, detail="Too many operator billing requests.")
+    data = await request_data(request)
+    result = billing.record_operator_payment(
+        str(data.get("email") or ""),
+        str(data.get("plan") or ""),
+        str(data.get("reference") or ""),
+        amount=data.get("amount"),
+        currency=str(data.get("currency") or "INR"),
+    )
+    reason = str(result.get("reason") or "")
+    if not result.get("recorded") and reason != "duplicate":
+        raise HTTPException(status_code=400, detail=reason or "Could not record payment.")
+    applied = result.get("applied") or []
+    return JSONResponse(
+        {
+            "ok": True,
+            "recorded": bool(result.get("recorded")),
+            "duplicate": reason == "duplicate",
+            "plan": str(result.get("plan") or ""),
+            "applied": len(applied),
+            "reference": billing.mask_reference(str(result.get("reference") or "")),
+        },
+        headers={"cache-control": "no-store"},
+    )
 
 
 # ------------------------------------------------------------------------- proof

@@ -199,6 +199,50 @@ def test_billing_claims_payment_recorded_before_signup():
     assert billing.claim_for_user(accounts.get_user(user["id"])) == []
 
 
+def test_billing_claim_by_cashfree_payment_reference():
+    parsed = cashfree.parse_webhook(
+        _payment_payload(email="mistyped@example.com", event_id="evt_reference_only")
+    )
+    assert parsed["event_key"] == "evt_reference_only"
+    assert parsed["payment_ref"] == "pay_1"
+    recorded = billing.record_event(parsed)
+    assert recorded["recorded"] is True
+    assert recorded["applied"] == []
+
+    user = accounts.create_or_get_user("mistyped@example.com")
+    # The customer pasted the Cashfree Payment ID, not the webhook event key.
+    applied = billing.claim_reference(accounts.get_user(user["id"]), "pay_1")
+    assert len(applied) == 1
+    assert accounts.get_user(user["id"])["tier"] == "plus"
+    assert billing.claim_reference(accounts.get_user(user["id"]), "pay_1") == []
+
+
+def test_operator_payment_is_idempotent_and_activates_account():
+    user = accounts.create_or_get_user("operator-buyer@example.com")
+    first = billing.record_operator_payment(
+        "operator-buyer@example.com", "pro", "cf_order_9001", amount=999, currency="INR"
+    )
+    assert first["recorded"] is True
+    assert first["provider"] == "operator"
+    assert len(first["applied"]) == 1
+    assert accounts.get_user(user["id"])["tier"] == "pro"
+    expiry = accounts.get_user(user["id"])["tier_expires_at"]
+
+    duplicate = billing.record_operator_payment(
+        "operator-buyer@example.com", "pro", "cf_order_9001", amount=999, currency="INR"
+    )
+    assert duplicate["recorded"] is False
+    assert duplicate["reason"] == "duplicate"
+    assert accounts.get_user(user["id"])["tier_expires_at"] == expiry
+    assert billing.mask_reference("cf_order_9001").endswith("9001")
+
+
+def test_operator_payment_rejects_bad_input():
+    assert billing.record_operator_payment("", "plus", "ref")["reason"] == "invalid_email"
+    assert billing.record_operator_payment("a@example.com", "free", "ref")["reason"] == "invalid_plan"
+    assert billing.record_operator_payment("a@example.com", "plus", " ")["reason"] == "missing_reference"
+
+
 def test_billing_rejects_unknown_plan_and_missing_event_id():
     assert billing.record_event({"event_key": "", "success": True, "plan": "plus"})["recorded"] is False
     result = billing.record_event({"event_key": "e1", "success": True, "plan": "platinum"})
