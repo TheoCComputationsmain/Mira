@@ -36,14 +36,34 @@ MONTHLY_FORM_URLS = {
     "plus": "https://payments.cashfree.com/forms/mira-plus-monthly-inr",
     "pro": "https://payments.cashfree.com/forms/mira-pro-monthly-inr",
     "max": "https://payments.cashfree.com/forms/mira-max-monthly-inr",
+    "ultra_1000": "https://payments.cashfree.com/forms/mira-ultra-1000-monthly-inr",
+    "ultra_2000": "https://payments.cashfree.com/forms/mira-ultra-2000-monthly-inr",
+    "ultra_5000": "https://payments.cashfree.com/forms/mira-ultra-5000-monthly-inr",
 }
 MONTHLY_FORM_ENV_KEYS = {
     "plus": "MIRA_CASHFREE_PLUS_MONTHLY_URL",
     "pro": "MIRA_CASHFREE_PRO_MONTHLY_URL",
     "max": "MIRA_CASHFREE_MAX_MONTHLY_URL",
+    "ultra_1000": "MIRA_CASHFREE_ULTRA_1000_MONTHLY_URL",
+    "ultra_2000": "MIRA_CASHFREE_ULTRA_2000_MONTHLY_URL",
+    "ultra_5000": "MIRA_CASHFREE_ULTRA_5000_MONTHLY_URL",
 }
-INR_BY_AMOUNT = {299: "plus", 999: "pro", 3499: "max"}
-USD_BY_AMOUNT = {15: "plus", 39: "pro", 149: "max"}
+INR_BY_AMOUNT = {
+    1_999: "plus",
+    9_999: "pro",
+    49_999: "max",
+    99_999: "ultra_1000",
+    199_999: "ultra_2000",
+    499_999: "ultra_5000",
+}
+USD_BY_AMOUNT = {
+    20: "plus",
+    100: "pro",
+    500: "max",
+    1_000: "ultra_1000",
+    2_000: "ultra_2000",
+    5_000: "ultra_5000",
+}
 
 
 class CashfreeError(RuntimeError):
@@ -81,7 +101,7 @@ def validate_link_url(url: str) -> str:
 
 def _configured_form_url(plan: str) -> str | None:
     """Return a real hosted-form URL from env, or None when not configured."""
-    key = str(plan or "").strip().lower()
+    key = plans.tier(plan).id
     if key not in MONTHLY_FORM_ENV_KEYS:
         return None
     configured = _env(MONTHLY_FORM_ENV_KEYS[key])
@@ -91,7 +111,7 @@ def _configured_form_url(plan: str) -> str | None:
 
 
 def monthly_form_url(plan: str) -> str:
-    key = str(plan or "").strip().lower()
+    key = plans.tier(plan).id
     if key not in MONTHLY_FORM_URLS:
         raise CashfreeError("This plan does not use a Cashfree form.")
     configured = _configured_form_url(key)
@@ -105,7 +125,7 @@ def checkout_available(plan: str) -> bool:
     a real Cashfree form URL; the built-in placeholders are not live forms, so
     Mira refuses to send anyone to a dead checkout page.
     """
-    key = str(plan or "").strip().lower()
+    key = plans.tier(plan).id
     if key not in MONTHLY_FORM_ENV_KEYS:
         return False
     if api_configured():

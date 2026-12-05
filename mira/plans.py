@@ -1,4 +1,4 @@
-"""Mira's commercial contract: four tiers, quotas, and scheduling windows.
+"""Mira's commercial contract: Free, Plus, Pro, Max, and Ultra capacity tiers.
 
 This module is dependency-free on purpose. The pricing page, API guards, worker
 scheduler, referral rewards, and tests all read the same numbers.
@@ -61,8 +61,8 @@ TIERS: dict[str, Tier] = {
     "plus": Tier(
         id="plus",
         name="Plus",
-        monthly_inr=299,
-        monthly_usd=15,
+        monthly_inr=1_999,
+        monthly_usd=20,
         daily_execution_seconds=None,
         min_interval_minutes=60,
         max_active_tasks=15,
@@ -86,12 +86,12 @@ TIERS: dict[str, Tier] = {
     "pro": Tier(
         id="pro",
         name="Pro",
-        monthly_inr=999,
-        monthly_usd=39,
+        monthly_inr=9_999,
+        monthly_usd=100,
         daily_execution_seconds=None,
         min_interval_minutes=15,
-        max_active_tasks=30,
-        concurrent_workers=3,
+        max_active_tasks=50,
+        concurrent_workers=5,
         persistent_memory=True,
         channels=("web", "email", "telegram", "whatsapp", "bridge"),
         grant_rewind=True,
@@ -99,53 +99,136 @@ TIERS: dict[str, Tier] = {
         api_access=False,
         priority_compute=False,
         badge="For specialists",
-        positioning="Three specialized workers, a local-to-cloud bridge, and Ctrl+Z.",
+        positioning="Five specialized workers, a local-to-cloud bridge, and Ctrl+Z.",
         features=(
-            "3 specialized concurrent digital workers",
+            "5 specialized concurrent digital workers",
             "Every 15-minute scheduling window",
             "Local-to-cloud device bridge",
             "Grant Ctrl+Z Rewind rules",
-            "Persistent memory + 30 active tasks",
+            "Persistent memory + 50 active tasks",
         ),
     ),
     "max": Tier(
         id="max",
         name="Max",
-        monthly_inr=3_499,
-        monthly_usd=149,
+        monthly_inr=49_999,
+        monthly_usd=500,
         daily_execution_seconds=None,
         min_interval_minutes=5,
-        max_active_tasks=100,
-        concurrent_workers=10,
+        max_active_tasks=200,
+        concurrent_workers=20,
+        persistent_memory=True,
+        channels=("web", "email", "telegram", "whatsapp", "bridge", "api"),
+        grant_rewind=True,
+        grant_escrow=True,
+        api_access=True,
+        priority_compute=False,
+        badge="Full workforce",
+        positioning="Twenty collaborating workers with escrow, delegation, and API access.",
+        features=(
+            "20 concurrent 24/7 digital workers",
+            "Every 5-minute scheduling window",
+            "Multi-worker Grant Atomic Escrow & Scoped Delegation",
+            "API / Webhook access",
+            "Persistent memory + 200 active tasks",
+        ),
+    ),
+    "ultra_1000": Tier(
+        id="ultra_1000",
+        name="Ultra 1K",
+        monthly_inr=99_999,
+        monthly_usd=1_000,
+        daily_execution_seconds=None,
+        min_interval_minutes=1,
+        max_active_tasks=500,
+        concurrent_workers=50,
         persistent_memory=True,
         channels=("web", "email", "telegram", "whatsapp", "bridge", "api"),
         grant_rewind=True,
         grant_escrow=True,
         api_access=True,
         priority_compute=True,
-        badge="Full workforce",
-        positioning="Ten collaborating workers with escrow, delegation, and API access.",
+        badge="Autonomous scale",
+        positioning="Fifty autonomous workers with a priority execution queue.",
         features=(
-            "10 concurrent 24/7 digital workers",
-            "Every 5-minute scheduling window",
-            "Multi-worker Grant Atomic Escrow & Scoped Delegation",
-            "API / Webhook access",
-            "Priority compute",
+            "50 concurrent autonomous digital workers",
+            "Priority execution queue",
+            "Every-minute scheduling window",
+            "Persistent memory + API / Webhooks",
+            "Grant Rewind, Escrow & Scoped Delegation",
+        ),
+    ),
+    "ultra_2000": Tier(
+        id="ultra_2000",
+        name="Ultra 2K",
+        monthly_inr=199_999,
+        monthly_usd=2_000,
+        daily_execution_seconds=None,
+        min_interval_minutes=1,
+        max_active_tasks=1_200,
+        concurrent_workers=120,
+        persistent_memory=True,
+        channels=("web", "email", "telegram", "whatsapp", "bridge", "api"),
+        grant_rewind=True,
+        grant_escrow=True,
+        api_access=True,
+        priority_compute=True,
+        badge="Dedicated capacity",
+        positioning="120 autonomous workers on a dedicated throughput lane.",
+        features=(
+            "120 concurrent autonomous digital workers",
+            "Dedicated throughput lane",
+            "Priority execution queue",
+            "Every-minute scheduling window",
+            "Grant Rewind, Escrow & Scoped Delegation",
+        ),
+    ),
+    "ultra_5000": Tier(
+        id="ultra_5000",
+        name="Ultra 5K",
+        monthly_inr=499_999,
+        monthly_usd=5_000,
+        daily_execution_seconds=None,
+        min_interval_minutes=1,
+        max_active_tasks=3_500,
+        concurrent_workers=350,
+        persistent_memory=True,
+        channels=("web", "email", "telegram", "whatsapp", "bridge", "api"),
+        grant_rewind=True,
+        grant_escrow=True,
+        api_access=True,
+        priority_compute=True,
+        badge="Enterprise",
+        positioning="350 autonomous workers with a custom enterprise SLA.",
+        features=(
+            "350 concurrent autonomous digital workers",
+            "Custom enterprise SLA",
+            "Dedicated throughput + priority queue",
+            "Every-minute scheduling window",
+            "Grant Rewind, Escrow & Scoped Delegation",
         ),
     ),
 }
 
-ORDER: tuple[str, ...] = ("free", "plus", "pro", "max")
+ULTRA_TIERS: tuple[str, ...] = ("ultra_1000", "ultra_2000", "ultra_5000")
+ORDER: tuple[str, ...] = ("free", "plus", "pro", "max", *ULTRA_TIERS)
 RANK = {name: index for index, name in enumerate(ORDER)}
 REFERRAL_REWARDS: dict[int, str] = {20: "plus", 50: "pro", 100: "max"}
 
 
+def normalize(name: str) -> str:
+    """Accept ``ultra-1000`` and ``ultra_1000`` as the same plan slug."""
+    return str(name or "").strip().lower().replace("-", "_")
+
+
 def tier(name: str) -> Tier:
-    return TIERS.get(str(name or "").strip().lower(), TIERS["free"])
+    return TIERS.get(normalize(name), TIERS["free"])
 
 
 def higher(left: str, right: str) -> str:
-    return left if RANK.get(str(left).lower(), 0) >= RANK.get(str(right).lower(), 0) else str(right).lower()
+    left_key = normalize(left)
+    right_key = normalize(right)
+    return left_key if RANK.get(left_key, 0) >= RANK.get(right_key, 0) else right_key
 
 
 def is_paid(name: str) -> bool:
@@ -199,6 +282,8 @@ def schedule_note(name: str) -> str:
     selected = tier(name)
     if selected.daily_execution_seconds is not None:
         return "Every 60 minutes inside a 2-hour daily execution window"
+    if selected.min_interval_minutes == 1:
+        return "Every minute, 24/7"
     return f"Every {selected.min_interval_minutes} minutes, 24/7"
 
 
